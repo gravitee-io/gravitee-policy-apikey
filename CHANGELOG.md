@@ -1,3 +1,10 @@
+## [6.0.4](https://github.com/gravitee-io/gravitee-policy-apikey/compare/6.0.3...6.0.4) (2026-12-01)
+
+
+### Bug Fixes
+
+* **schema:** accept underscore in apiKeyHeader ([e9f973a](https://github.com/gravitee-io/gravitee-policy-apikey/commit/e9f973ab3d69daaa125f0ec08d02f91ff23722dd))
+
 ## [6.0.3](https://github.com/gravitee-io/gravitee-policy-apikey/compare/6.0.2...6.0.3) (2026-10-06)
 
 
