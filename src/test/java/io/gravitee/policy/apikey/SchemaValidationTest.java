@@ -25,6 +25,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import org.json.JSONException;
 import org.junit.jupiter.api.*;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.skyscreamer.jsonassert.JSONAssert;
 
 @DisplayNameGeneration(DisplayNameGenerator.ReplaceUnderscores.class)
@@ -84,6 +86,33 @@ public class SchemaValidationTest {
                   "apiKeyHeader": "X-Gravitee-Api-Key"
                 }
                 """,
+                result,
+                true
+            );
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = { "app_key", "_key", "X_My-Api_Key" })
+        void should_validate_api_key_header_containing_underscore(String header) throws JSONException {
+            String json = """
+                {
+                  "propagateApiKey": true,
+                  "enableCustomApiKeyHeader": true,
+                  "apiKeyHeader": "%s"
+                }
+                """.formatted(header);
+
+            String result = validator.validate(configurationSchema, json);
+
+            JSONAssert.assertEquals(
+                """
+                {
+                  "propagateApiKey": true,
+                  "source": "HEADER",
+                  "enableCustomApiKeyHeader": true,
+                  "apiKeyHeader": "%s"
+                }
+                """.formatted(header),
                 result,
                 true
             );
