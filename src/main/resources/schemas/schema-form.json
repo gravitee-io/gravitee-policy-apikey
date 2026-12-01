@@ -35,7 +35,7 @@
             "description": "Enter a header name",
             "type": "string",
             "default": "X-Gravitee-Api-Key",
-            "pattern": "^[a-zA-Z0-9!#$%&'*+\\-.^`|~]+$",
+            "pattern": "^[a-zA-Z0-9!#$%&'*+\\-.^_`|~]+$",
             "gioConfig": {
                 "displayIf": {
                     "$eq": {
