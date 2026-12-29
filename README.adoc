@@ -32,7 +32,8 @@ resources associated with your API.
 |===
 | Plugin version | APIM version     | Java version
 
-| 6.x            | 4.11.x to latest | 21
+| 7.x            | 4.15.x to latest | 25
+| 6.x            | 4.11.x to 4.14.x | 21
 | 5.x            | 4.6.x to 4.10.x  | 17
 | 4.x            | 4.0.x to 4.5.x   | 17
 | 2.x            | 3.x              | 11

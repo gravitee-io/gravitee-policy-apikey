@@ -130,7 +130,8 @@ public class SchemaValidationTest {
 
             assertThatThrownBy(() -> validator.validate(configurationSchema, json))
                 .isInstanceOf(InvalidJsonException.class)
-                .hasMessageContaining("#/apiKeyHeader: string [Invalid Header!] does not match pattern");
+                .hasMessageContaining("$.apiKeyHeader:")
+                .hasMessageContaining("does not match the regex pattern");
         }
 
         @Test
@@ -199,7 +200,7 @@ public class SchemaValidationTest {
                 """;
             assertThatThrownBy(() -> validator.validate(configurationSchema, json))
                 .isInstanceOf(InvalidJsonException.class)
-                .hasMessageContaining("#/source");
+                .hasMessageContaining("$.source:");
         }
 
         @Test
