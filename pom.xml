@@ -30,12 +30,13 @@
     <parent>
         <groupId>io.gravitee</groupId>
         <artifactId>gravitee-parent</artifactId>
-        <version>24.0.2</version>
+        <version>25.1.2</version>
     </parent>
 
     <properties>
-        <gravitee-apim.version>4.12.21</gravitee-apim.version>
+        <gravitee-apim.version>4.15.0-SNAPSHOT</gravitee-apim.version>
 
+        <jsonassert.version>1.5.3</jsonassert.version>
         <maven-plugin-properties.version>1.5.0</maven-plugin-properties.version>
 
         <!-- Property used by the publication job in CI-->
@@ -128,14 +129,8 @@
         <dependency>
             <groupId>org.skyscreamer</groupId>
             <artifactId>jsonassert</artifactId>
+            <version>${jsonassert.version}</version>
             <scope>test</scope>
-            <exclusions>
-                <!-- vaadin/android-json is an outdated org.json fork that shadows the modern one (missing JSONObject.keySet()) and breaks everit-json-schema. -->
-                <exclusion>
-                    <groupId>com.vaadin.external.google</groupId>
-                    <artifactId>android-json</artifactId>
-                </exclusion>
-            </exclusions>
         </dependency>
         <dependency>
             <groupId>io.gravitee.json</groupId>

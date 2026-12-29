@@ -29,14 +29,21 @@ import io.gravitee.gateway.reactive.api.context.base.BaseExecutionContext;
 import io.gravitee.gateway.reactive.api.context.http.HttpPlainExecutionContext;
 import io.gravitee.gateway.reactive.api.context.http.HttpPlainRequest;
 import io.gravitee.gateway.reactive.api.context.kafka.KafkaConnectionContext;
+import io.gravitee.gateway.reactive.api.context.mqtt.MqttAuthContext;
+import io.gravitee.gateway.reactive.api.context.mqtt.MqttAuthPhase;
+import io.gravitee.gateway.reactive.api.context.mqtt.MqttReasonCode;
 import io.gravitee.gateway.reactive.api.policy.SecurityToken;
 import io.gravitee.gateway.reactive.api.policy.http.HttpSecurityPolicy;
 import io.gravitee.gateway.reactive.api.policy.kafka.KafkaSecurityPolicy;
+import io.gravitee.gateway.reactive.api.policy.mqtt.MqttAuthResult;
+import io.gravitee.gateway.reactive.api.policy.mqtt.MqttSecurityPolicy;
 import io.gravitee.policy.apikey.configuration.ApiKeyPolicyConfiguration;
 import io.gravitee.policy.apikey.configuration.ApiKeySource;
 import io.gravitee.policy.v3.apikey.ApiKeyPolicyV3;
 import io.reactivex.rxjava3.core.Completable;
 import io.reactivex.rxjava3.core.Maybe;
+import io.reactivex.rxjava3.core.Single;
+import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.util.Date;
 import java.util.Optional;
@@ -60,7 +67,7 @@ import org.springframework.util.StringUtils;
  * @author GraviteeSource Team
  */
 @CustomLog
-public class ApiKeyPolicy extends ApiKeyPolicyV3 implements HttpSecurityPolicy, KafkaSecurityPolicy {
+public class ApiKeyPolicy extends ApiKeyPolicyV3 implements HttpSecurityPolicy, KafkaSecurityPolicy, MqttSecurityPolicy {
 
     static final String ATTR_API_KEY = ContextAttributes.ATTR_PREFIX + "api-key";
     static final String ATTR_INTERNAL_API_KEY = "api-key";
@@ -304,6 +311,80 @@ public class ApiKeyPolicy extends ApiKeyPolicyV3 implements HttpSecurityPolicy, 
             }
             return Completable.error(new Exception(API_KEY_INVALID_KEY));
         });
+    }
+
+    /**
+     * {@inheritDoc}
+     * The API key travels in the CONNECT packet as with Kafka SASL PLAIN: the user name is the MD5 hash of the key and
+     * the password is the key. Otherwise the key is the custom key {@code username:password}. A client that uses MQTT 5.0
+     * enhanced authentication (an Authentication Method) is left to the other plans.
+     */
+    @Override
+    public Maybe<SecurityToken> extractSecurityToken(MqttAuthContext ctx) {
+        return Maybe.defer(() -> {
+            if (ctx.authenticationMethod().isPresent()) {
+                return Maybe.empty();
+            }
+            final Optional<String> password = mqttPassword(ctx);
+            if (password.isEmpty()) {
+                return Maybe.empty();
+            }
+            final String username = ctx.username().filter(StringUtils::hasText).orElse(null);
+            if (username == null) {
+                return Maybe.just(SecurityToken.invalid(MD5_API_KEY));
+            }
+            if (DigestUtils.md5DigestAsHex(password.get().getBytes(StandardCharsets.UTF_8)).equals(username)) {
+                return Maybe.just(SecurityToken.forMD5ApiKey(username));
+            }
+            return Maybe.just(SecurityToken.forApiKey(username + ':' + password.get()));
+        });
+    }
+
+    /**
+     * {@inheritDoc}
+     * Single round. A client without an Authentication Method cannot re-authenticate (MQTT 5.0 §4.12): a new key needs a
+     * new connection, so a re-authentication is refused. A wrong, unknown, revoked or expired key gives
+     * {@link MqttReasonCode#BAD_USER_NAME_OR_PASSWORD}. The gateway looks up the subscription of the key before this call,
+     * so it normally refuses an unknown or revoked key itself. An error of the API key service is propagated: the gateway
+     * chooses the reason code. The key expiry is not given as a credential deadline: the gateway's periodic revalidation
+     * closes the connection, as for Kafka.
+     */
+    @Override
+    public Single<MqttAuthResult> authenticate(MqttAuthContext ctx) {
+        return Single.defer(() -> {
+            if (ctx.authPhase() != MqttAuthPhase.CONNECT) {
+                return Single.just(MqttAuthResult.failure(MqttReasonCode.NOT_AUTHORIZED));
+            }
+            final SecurityToken token = ctx.getInternalAttribute(InternalContextAttributes.ATTR_INTERNAL_SECURITY_TOKEN);
+            final Optional<String> password = mqttPassword(ctx);
+            if (token == null || token.isInvalid() || password.isEmpty()) {
+                return Single.just(MqttAuthResult.failure(MqttReasonCode.BAD_USER_NAME_OR_PASSWORD));
+            }
+
+            final Optional<ApiKey> apiKeyOpt;
+            if (token.getTokenType().equals(MD5_API_KEY.name())) {
+                apiKeyOpt = ctx
+                    .getComponent(ApiKeyService.class)
+                    .getByApiAndMd5Key(ctx.getAttribute(ContextAttributes.ATTR_API), token.getTokenValue());
+            } else if (token.getTokenType().equals(API_KEY.name())) {
+                apiKeyOpt = ctx
+                    .getComponent(ApiKeyService.class)
+                    .getByApiAndKey(ctx.getAttribute(ContextAttributes.ATTR_API), token.getTokenValue());
+            } else {
+                apiKeyOpt = Optional.empty();
+            }
+
+            // With MD5, the key is the password; a custom key is looked up as `username:password`.
+            final String expectedKey = token.getTokenType().equals(MD5_API_KEY.name()) ? password.get() : token.getTokenValue();
+            if (this.handleApiKey(apiKeyOpt, ctx, apiKey -> apiKey.getKey().equals(expectedKey))) {
+                return Single.just(MqttAuthResult.success());
+            }
+            return Single.just(MqttAuthResult.failure(MqttReasonCode.BAD_USER_NAME_OR_PASSWORD));
+        });
+    }
+
+    private static Optional<String> mqttPassword(MqttAuthContext ctx) {
+        return ctx.password().map(password -> new String(password, StandardCharsets.UTF_8));
     }
 
     @SneakyThrows
