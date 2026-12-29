@@ -41,6 +41,25 @@ resources associated with your API.
 
 The *Java version* column is the bytecode level of the latest release of each line, which sets the minimum runtime able to load the artifact.
 
+== Native APIs
+
+On a native Kafka API, the client authenticates with SASL `PLAIN` or `SCRAM-SHA-256` / `SCRAM-SHA-512`. On a native MQTT
+API (plugin 7.x, with a gateway that serves API key plans on MQTT), it uses the user name and password of the MQTT
+`CONNECT` packet:
+
+* the user name is the MD5 hash of the API key (lowercase hexadecimal) and the password is the API key;
+* with SASL `PLAIN` and MQTT, the API key can also be the custom key `<user name>:<password>`.
+
+With MQTT:
+
+* a wrong, unknown, revoked or expired key is refused with the `CONNACK` reason code `0x86` (Bad User Name or Password),
+or return code `0x04` in MQTT 3.1.1;
+* a password without a user name is refused;
+* a client that sets an Authentication Method (MQTT 5 enhanced authentication) is not handled by this policy;
+* a client cannot re-authenticate: a new key needs a new connection.
+
+The gateway closes an open connection when its key is revoked or expires, or when its subscription ends.
+
 == Configuration
 
 === Policy

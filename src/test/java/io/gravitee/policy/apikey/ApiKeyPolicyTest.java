@@ -34,11 +34,16 @@ import io.gravitee.gateway.reactive.api.context.HttpExecutionContext;
 import io.gravitee.gateway.reactive.api.context.Request;
 import io.gravitee.gateway.reactive.api.context.Response;
 import io.gravitee.gateway.reactive.api.context.kafka.KafkaConnectionContext;
+import io.gravitee.gateway.reactive.api.context.mqtt.MqttAuthContext;
+import io.gravitee.gateway.reactive.api.context.mqtt.MqttAuthPhase;
+import io.gravitee.gateway.reactive.api.context.mqtt.MqttReasonCode;
 import io.gravitee.gateway.reactive.api.policy.SecurityToken;
+import io.gravitee.gateway.reactive.api.policy.mqtt.MqttAuthResult;
 import io.gravitee.policy.apikey.configuration.ApiKeyPolicyConfiguration;
 import io.gravitee.policy.apikey.configuration.ApiKeySource;
 import io.reactivex.rxjava3.core.Completable;
 import io.reactivex.rxjava3.observers.TestObserver;
+import java.nio.charset.StandardCharsets;
 import java.util.Date;
 import java.util.List;
 import java.util.Optional;
@@ -51,6 +56,9 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.slf4j.helpers.NOPLogger;
@@ -1203,6 +1211,285 @@ public class ApiKeyPolicyTest {
             when(ctx.getComponent(ApiKeyService.class)).thenReturn(apiKeyService);
             when(ctx.getAttribute(ATTR_API)).thenReturn(API_ID);
             when(apiKeyService.getByApiAndMd5Key(API_ID, API_KEY_MD5)).thenReturn(Optional.ofNullable(apiKey));
+        }
+    }
+
+    @Nested
+    class MqttPolicy {
+
+        private static final String USERNAME = "device-42";
+
+        @Mock
+        private MqttAuthContext ctx;
+
+        private ApiKeyPolicy cut;
+
+        @BeforeEach
+        void init() {
+            cut = new ApiKeyPolicy(configuration);
+            lenient().when(ctx.timestamp()).thenReturn(System.currentTimeMillis());
+            lenient().when(ctx.authPhase()).thenReturn(MqttAuthPhase.CONNECT);
+            lenient().when(ctx.authenticationMethod()).thenReturn(Optional.empty());
+        }
+
+        @Nested
+        class ExtractSecurityToken {
+
+            @Test
+            void should_return_md5_token_when_username_is_the_md5_of_the_password() {
+                givenCredentials(API_KEY_MD5, API_KEY);
+
+                cut
+                    .extractSecurityToken(ctx)
+                    .test()
+                    .assertValue(
+                        token ->
+                            token.getTokenType().equals(SecurityToken.TokenType.MD5_API_KEY.name()) &&
+                            token.getTokenValue().equals(API_KEY_MD5) &&
+                            !token.isInvalid()
+                    );
+            }
+
+            @Test
+            void should_return_custom_api_key_token_when_username_is_not_the_md5_of_the_password() {
+                givenCredentials("username", "password");
+
+                cut
+                    .extractSecurityToken(ctx)
+                    .test()
+                    .assertValue(
+                        token ->
+                            token.getTokenType().equals(SecurityToken.TokenType.API_KEY.name()) &&
+                            token.getTokenValue().equals(CUSTOM_API_KEY) &&
+                            !token.isInvalid()
+                    );
+            }
+
+            @ParameterizedTest
+            @CsvSource(
+                delimiter = '|',
+                ignoreLeadingAndTrailingWhitespace = false,
+                value = { "clé|mdp-ü|clé:mdp-ü", " user | pass | user : pass ", "user|''|user:" }
+            )
+            void should_build_the_custom_key_from_the_exact_credentials(String username, String password, String expectedKey) {
+                givenCredentials(username, password);
+
+                cut
+                    .extractSecurityToken(ctx)
+                    .test()
+                    .assertValue(
+                        token ->
+                            token.getTokenType().equals(SecurityToken.TokenType.API_KEY.name()) && token.getTokenValue().equals(expectedKey)
+                    );
+            }
+
+            @Test
+            void should_not_take_an_uppercase_md5_as_the_md5_of_the_password() {
+                givenCredentials(API_KEY_MD5.toUpperCase(), API_KEY);
+
+                cut
+                    .extractSecurityToken(ctx)
+                    .test()
+                    .assertValue(
+                        token ->
+                            token.getTokenType().equals(SecurityToken.TokenType.API_KEY.name()) &&
+                            token.getTokenValue().equals(API_KEY_MD5.toUpperCase() + ':' + API_KEY)
+                    );
+            }
+
+            @Test
+            void should_return_invalid_md5_token_when_password_has_no_username() {
+                givenCredentials(null, API_KEY);
+
+                cut
+                    .extractSecurityToken(ctx)
+                    .test()
+                    .assertValue(token -> token.getTokenType().equals(SecurityToken.TokenType.MD5_API_KEY.name()) && token.isInvalid());
+            }
+
+            @Test
+            void should_return_invalid_md5_token_when_username_is_blank() {
+                givenCredentials("  ", API_KEY);
+
+                cut
+                    .extractSecurityToken(ctx)
+                    .test()
+                    .assertValue(token -> token.getTokenType().equals(SecurityToken.TokenType.MD5_API_KEY.name()) && token.isInvalid());
+            }
+
+            @Test
+            void should_return_empty_when_there_is_no_password() {
+                givenCredentials(API_KEY_MD5, null);
+
+                cut.extractSecurityToken(ctx).test().assertComplete().assertNoValues();
+            }
+
+            @Test
+            void should_return_empty_when_there_is_neither_username_nor_password() {
+                givenCredentials(null, null);
+
+                cut.extractSecurityToken(ctx).test().assertComplete().assertNoValues();
+            }
+
+            @Test
+            void should_return_empty_when_the_client_uses_enhanced_authentication() {
+                givenCredentials(API_KEY_MD5, API_KEY);
+                when(ctx.authenticationMethod()).thenReturn(Optional.of("OAUTHBEARER"));
+
+                cut.extractSecurityToken(ctx).test().assertComplete().assertNoValues();
+            }
+        }
+
+        @Nested
+        class Authenticate {
+
+            @Test
+            void should_succeed_and_set_the_identity_when_md5_key_is_valid() {
+                givenCredentials(API_KEY_MD5, API_KEY);
+                givenToken(SecurityToken.forMD5ApiKey(API_KEY_MD5));
+                final ApiKey apiKey = buildApiKey();
+                givenMd5Lookup(apiKey);
+
+                cut.authenticate(ctx).test().assertValue(MqttAuthResult.success());
+
+                verify(ctx).setAttribute(ContextAttributes.ATTR_APPLICATION, APPLICATION_ID);
+                verify(ctx).setAttribute(ContextAttributes.ATTR_SUBSCRIPTION_ID, SUBSCRIPTION_ID);
+                verify(ctx).setAttribute(ContextAttributes.ATTR_PLAN, PLAN_ID);
+                verify(ctx).setAttribute(ATTR_API_KEY, API_KEY);
+                verify(ctx, never()).credentialExpiresAt(any());
+            }
+
+            @Test
+            void should_succeed_when_custom_key_is_valid() {
+                givenCredentials("username", "password");
+                givenToken(SecurityToken.forApiKey(CUSTOM_API_KEY));
+                when(ctx.getComponent(ApiKeyService.class)).thenReturn(apiKeyService);
+                when(ctx.getAttribute(ATTR_API)).thenReturn(API_ID);
+                when(apiKeyService.getByApiAndKey(API_ID, CUSTOM_API_KEY)).thenReturn(Optional.of(buildApiKey(CUSTOM_API_KEY)));
+
+                cut.authenticate(ctx).test().assertValue(MqttAuthResult.success());
+
+                verify(ctx).setAttribute(ATTR_API_KEY, CUSTOM_API_KEY);
+            }
+
+            @Test
+            void should_fail_with_bad_user_name_or_password_when_key_is_unknown() {
+                givenCredentials(API_KEY_MD5, API_KEY);
+                givenToken(SecurityToken.forMD5ApiKey(API_KEY_MD5));
+                givenMd5Lookup(null);
+
+                cut.authenticate(ctx).test().assertValue(MqttAuthResult.failure(MqttReasonCode.BAD_USER_NAME_OR_PASSWORD));
+            }
+
+            @Test
+            void should_fail_with_bad_user_name_or_password_when_key_is_revoked() {
+                givenCredentials(API_KEY_MD5, API_KEY);
+                givenToken(SecurityToken.forMD5ApiKey(API_KEY_MD5));
+                final ApiKey apiKey = buildApiKey();
+                apiKey.setRevoked(true);
+                givenMd5Lookup(apiKey);
+
+                cut.authenticate(ctx).test().assertValue(MqttAuthResult.failure(MqttReasonCode.BAD_USER_NAME_OR_PASSWORD));
+            }
+
+            @Test
+            void should_fail_with_bad_user_name_or_password_when_key_is_expired() {
+                givenCredentials(API_KEY_MD5, API_KEY);
+                givenToken(SecurityToken.forMD5ApiKey(API_KEY_MD5));
+                final ApiKey apiKey = buildApiKey();
+                apiKey.setExpireAt(new Date(System.currentTimeMillis() - 3600000));
+                givenMd5Lookup(apiKey);
+
+                cut.authenticate(ctx).test().assertValue(MqttAuthResult.failure(MqttReasonCode.BAD_USER_NAME_OR_PASSWORD));
+                verify(ctx, never()).credentialExpiresAt(any());
+            }
+
+            @Test
+            void should_fail_with_bad_user_name_or_password_when_password_is_not_the_key() {
+                givenCredentials(API_KEY_MD5, "another-key");
+                givenToken(SecurityToken.forMD5ApiKey(API_KEY_MD5));
+                givenMd5Lookup(buildApiKey());
+
+                cut.authenticate(ctx).test().assertValue(MqttAuthResult.failure(MqttReasonCode.BAD_USER_NAME_OR_PASSWORD));
+            }
+
+            @ParameterizedTest
+            @ValueSource(strings = { "fbc40d50", "75c7", "FBC40D50-5746-40AF-B283-D7E99C1775C7" })
+            void should_fail_with_bad_user_name_or_password_when_password_is_not_exactly_the_key(String password) {
+                givenCredentials(API_KEY_MD5, password);
+                givenToken(SecurityToken.forMD5ApiKey(API_KEY_MD5));
+                givenMd5Lookup(buildApiKey());
+
+                cut.authenticate(ctx).test().assertValue(MqttAuthResult.failure(MqttReasonCode.BAD_USER_NAME_OR_PASSWORD));
+            }
+
+            @Test
+            void should_fail_with_bad_user_name_or_password_when_token_is_invalid() {
+                givenCredentials(null, API_KEY);
+                givenToken(SecurityToken.invalid(SecurityToken.TokenType.MD5_API_KEY));
+
+                cut.authenticate(ctx).test().assertValue(MqttAuthResult.failure(MqttReasonCode.BAD_USER_NAME_OR_PASSWORD));
+                verifyNoInteractions(apiKeyService);
+            }
+
+            @Test
+            void should_fail_with_bad_user_name_or_password_when_there_is_no_token() {
+                givenCredentials(API_KEY_MD5, API_KEY);
+                givenToken(null);
+
+                cut.authenticate(ctx).test().assertValue(MqttAuthResult.failure(MqttReasonCode.BAD_USER_NAME_OR_PASSWORD));
+            }
+
+            @Test
+            void should_fail_with_bad_user_name_or_password_when_token_is_not_an_api_key() {
+                givenCredentials(API_KEY_MD5, API_KEY);
+                givenToken(SecurityToken.forClientId("client-id"));
+
+                cut.authenticate(ctx).test().assertValue(MqttAuthResult.failure(MqttReasonCode.BAD_USER_NAME_OR_PASSWORD));
+                verifyNoInteractions(apiKeyService);
+            }
+
+            @Test
+            void should_fail_with_bad_user_name_or_password_when_password_is_gone() {
+                givenCredentials(API_KEY_MD5, null);
+                givenToken(SecurityToken.forMD5ApiKey(API_KEY_MD5));
+
+                cut.authenticate(ctx).test().assertValue(MqttAuthResult.failure(MqttReasonCode.BAD_USER_NAME_OR_PASSWORD));
+            }
+
+            @Test
+            void should_refuse_a_re_authentication() {
+                when(ctx.authPhase()).thenReturn(MqttAuthPhase.REAUTHENTICATION);
+
+                cut.authenticate(ctx).test().assertValue(MqttAuthResult.failure(MqttReasonCode.NOT_AUTHORIZED));
+                verifyNoInteractions(apiKeyService);
+            }
+
+            @Test
+            void should_propagate_an_error_of_the_api_key_service() {
+                givenCredentials(API_KEY_MD5, API_KEY);
+                givenToken(SecurityToken.forMD5ApiKey(API_KEY_MD5));
+                when(ctx.getComponent(ApiKeyService.class)).thenReturn(apiKeyService);
+                when(ctx.getAttribute(ATTR_API)).thenReturn(API_ID);
+                when(apiKeyService.getByApiAndMd5Key(API_ID, API_KEY_MD5)).thenThrow(MOCK_EXCEPTION);
+
+                cut.authenticate(ctx).test().assertError(MOCK_EXCEPTION);
+            }
+
+            private void givenToken(@Nullable SecurityToken token) {
+                when(ctx.getInternalAttribute(ATTR_INTERNAL_SECURITY_TOKEN)).thenReturn(token);
+            }
+
+            private void givenMd5Lookup(@Nullable ApiKey apiKey) {
+                when(ctx.getComponent(ApiKeyService.class)).thenReturn(apiKeyService);
+                when(ctx.getAttribute(ATTR_API)).thenReturn(API_ID);
+                when(apiKeyService.getByApiAndMd5Key(API_ID, API_KEY_MD5)).thenReturn(Optional.ofNullable(apiKey));
+            }
+        }
+
+        private void givenCredentials(@Nullable String username, @Nullable String password) {
+            lenient().when(ctx.username()).thenReturn(Optional.ofNullable(username));
+            lenient().when(ctx.password()).thenReturn(Optional.ofNullable(password).map(value -> value.getBytes(StandardCharsets.UTF_8)));
         }
     }
 
